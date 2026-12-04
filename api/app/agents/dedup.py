@@ -140,7 +140,7 @@ def run(trip_id: str, log_fn=None) -> dict:
     dup_groups = [grp for grp in clusters.values() if len(grp) >= 2]
     if not dup_groups:
         if log_fn:
-            log_fn(trip_id, "Dedup", f"Checked {n} photos across members — no near-duplicates found")
+            log_fn(trip_id, "Dedup", f"Checked {n} photos across members: no near-duplicates found")
         return {"groups": 0, "hidden": 0}
 
     hidden_count = 0
@@ -172,6 +172,6 @@ def run(trip_id: str, log_fn=None) -> dict:
         log_fn(
             trip_id,
             "Dedup",
-            f"Found {len(dup_groups)} near-duplicate group(s) across members — kept sharpest shots, held {hidden_count} for review",
+            f"Found {len(dup_groups)} near-duplicate group(s) across members: kept sharpest shots, held {hidden_count} for review",
         )
     return {"groups": len(dup_groups), "hidden": hidden_count}

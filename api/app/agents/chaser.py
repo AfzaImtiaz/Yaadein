@@ -92,12 +92,12 @@ def generate_nudges(trip_id: str, join_url: str = "") -> list[dict]:
         else:
             name = m["name"]
             msg_en = (
-                f"Hey {name}! We're putting together our {trip_name} album on Yaadein — "
-                f"drop your photos here ({link_hint}, code {join_code}) so we keep full-quality originals!"
+                f"Hey {name}! We're putting together our {trip_name} album on Yaadein. "
+                f"Drop your photos here ({link_hint}, code {join_code}) so we keep full-quality originals!"
             )
             msg_roman = (
-                f"Yaar {name}! {trip_name} ki saari yaadein Yaadein album mein jama ho rahi hain — "
-                f"apni photos bhi daal do ({link_hint}, code {join_code}) taake WhatsApp par quality kharab na ho!"
+                f"Yaar {name}! {trip_name} ki saari yaadein Yaadein album mein jama ho rahi hain. "
+                f"Apni photos bhi daal do ({link_hint}, code {join_code}) taake WhatsApp par quality kharab na ho!"
             )
             msg_ur = (
                 f"سلام {name}! {trip_name} کی تصاویر یادیں البم میں جمع ہو رہی ہیں۔ "

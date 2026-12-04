@@ -315,7 +315,7 @@ function App() {
         await loadTripDetail(tripId)
         await loadTrips()
 
-        const parts = [`Uploaded ${uploadedCount} photo(s) — AI agents are scanning & organizing your album.`]
+        const parts = [`Uploaded ${uploadedCount} photo(s). AI agents are scanning & organizing your album.`]
         if (preHeldCount > 0) {
           parts.push(`${preHeldCount} item(s) flagged for human review.`)
         }
@@ -637,16 +637,15 @@ function App() {
         <>
           <section className="hero">
             <div className="hero-copy">
-              <span className="eyebrow">MULTI-AGENT TRIP MEMORY ALBUM</span>
+              <span className="eyebrow">YOUR SHARED TRAVEL JOURNAL</span>
               <h1>
                 Life happens.
                 <br />
                 <em>Keep the moments.</em>
               </h1>
               <p>
-                Google Drive stores photos. Yaadein does the work nobody wants to do after a trip —
-                curating, deduplicating across friends, holding CNICs/receipts for your approval,
-                and telling your trip&apos;s story in English &amp; Urdu.
+                All the photos, little stories, and people that made
+                a trip worth remembering, together in one shared album.
               </p>
               <div className="hero-actions">
                 <button className="primary-btn" onClick={() => setScreen('create')}>
@@ -660,7 +659,7 @@ function App() {
                 </button>
               </div>
               <div className="tiny-note">
-                Originals preserved · Human-in-the-loop privacy · Accessible alt-text &amp; Urdu RTL
+                Made for trips, friends &amp; everything in between.
               </div>
             </div>
 
@@ -737,7 +736,7 @@ function App() {
             <div>
               <span className="eyebrow">BETTER WHEN SHARED</span>
               <h2>Your friends took photos too.</h2>
-              <p>Share one QR code — friends join with just their name, no app install needed.</p>
+              <p>Share one QR code. Friends join with just their name, no app install needed.</p>
             </div>
             <button className="light-btn" onClick={() => setScreen('join')}>
               Join a trip →
@@ -847,7 +846,7 @@ function App() {
             <p>
               {screen === 'create'
                 ? 'Give your trip a name. You will get a QR code and invite code right away.'
-                : 'No signup needed — enter your name and the invite code shared by your group.'}
+                : 'No signup needed. Enter your name and the invite code shared by your group.'}
             </p>
 
             {screen === 'create' ? (
@@ -1585,7 +1584,7 @@ function App() {
 
       <footer>
         <span>yaadein ✳ · A home for your memories.</span>
-        <span>یادیں — moments worth keeping</span>
+        <span>یادیں · moments worth keeping</span>
       </footer>
     </main>
   )

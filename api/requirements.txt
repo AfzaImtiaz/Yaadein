@@ -3,3 +3,5 @@ uvicorn[standard]>=0.29
 firebase-admin>=6.5
 pydantic>=2.6
 google-genai>=1.0
+Pillow>=10.0
+python-dotenv>=1.0

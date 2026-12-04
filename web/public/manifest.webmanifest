@@ -1,0 +1,16 @@
+{
+  "name": "Yaadein — Shared Trip Memory Album",
+  "short_name": "Yaadein",
+  "description": "Multi-agent AI that turns a group trip's scattered photos into one shared memory album.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f1e8",
+  "theme_color": "#455541",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

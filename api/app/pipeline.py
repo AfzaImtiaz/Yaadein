@@ -1,33 +1,19 @@
-"""Agent pipeline entry point. Member B owns the wiring; Member C plugs agents in."""
+"""Agent pipeline entry point & local CLI."""
 import argparse
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Literal
 
-from firebase_admin import firestore
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from firebase_admin import firestore
 
+from .agents.concierge import run_trip_pipeline
+from .agents.curator import CuratedPhoto, SensitivePhotoFlag, curate_image_bytes
+from .agents.photo_utils import resize_to_jpeg_768
 from .db import get_db
 
-
-class SensitivePhotoFlag(BaseModel):
-    flag: bool
-    type: Literal["id_card", "passport", "receipt", "screenshot", "none"]
-
-
-class CuratedPhoto(BaseModel):
-    tags: list[str]
-    scene: str
-    people_count: int = Field(ge=0)
-    quality: float = Field(ge=0, le=1)
-    is_blurry: bool
-    sensitive: SensitivePhotoFlag
-    caption_en: str
-    caption_ur: str
-    alt_text: str
+__all__ = ["CuratedPhoto", "SensitivePhotoFlag", "log", "set_status", "run_pipeline", "main"]
 
 
 def log(trip_id: str, agent: str, message: str) -> None:
@@ -42,63 +28,23 @@ def set_status(trip_id: str, status: str) -> None:
 
 def run_pipeline(trip_id: str) -> None:
     try:
-        log(trip_id, "Trip Concierge", "Starting analysis of new photos")
-        # TODO (Member C): replace the stubs below with real agents, in this order:
-        #   from .agents import curator, dedup, storyteller
-        #   curator.run(trip_id); dedup.run(trip_id); storyteller.run(trip_id)
-        log(trip_id, "Curator", "(stub) photos analysed")
-        log(trip_id, "Dedup", "(stub) duplicates checked")
-        log(trip_id, "Storyteller", "(stub) chapters created")
-        set_status(trip_id, "ready")
-        log(trip_id, "Trip Concierge", "Album is ready")
-    except Exception as e:  # never leave a trip stuck in "processing"
-        log(trip_id, "Trip Concierge", f"Pipeline failed: {e}")
-        set_status(trip_id, "error")
+        run_trip_pipeline(trip_id, log_fn=log, set_status_fn=set_status)
+    except Exception:
+        # Error already logged and status already marked "error" inside run_trip_pipeline
+        pass
 
 
 def _prepare_thumbnail(photo_path: Path) -> bytes:
-    from io import BytesIO
-
-    from PIL import Image, ImageOps
-
-    with Image.open(photo_path) as image:
-        image = ImageOps.exif_transpose(image).convert("RGB")
-        image.thumbnail((768, 768), Image.Resampling.LANCZOS)
-        output = BytesIO()
-        image.save(output, format="JPEG", quality=85, optimize=True)
-        return output.getvalue()
+    return resize_to_jpeg_768(photo_path.read_bytes())
 
 
 def _curate_photo(client, model: str, photo_path: Path) -> CuratedPhoto:
-    from google.genai import types
-
-    prompt = (
-        "Analyze this trip photo. Return the requested schema. Use Roman Urdu "
-        "for caption_ur. Set sensitive.flag when it contains an ID card, "
-        "passport, receipt, or screenshot; otherwise use type 'none'."
-    )
-    response = client.models.generate_content(
-        model=model,
-        contents=[
-            prompt,
-            types.Part.from_bytes(
-                data=_prepare_thumbnail(photo_path),
-                mime_type="image/jpeg",
-            ),
-        ],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=CuratedPhoto,
-        ),
-    )
-    if not response.text:
-        raise RuntimeError(f"Gemini returned no structured output for {photo_path.name}")
-    return CuratedPhoto.model_validate_json(response.text)
+    return curate_image_bytes(_prepare_thumbnail(photo_path), client=client, model=model)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Curate local trip photos with the existing Gemini Curator schema."
+        description="Curate local trip photos with the Gemini Curator schema."
     )
     parser.add_argument("photo_folder", type=Path, help="Folder containing photos to curate")
     args = parser.parse_args()
@@ -108,9 +54,9 @@ def main() -> int:
     if not args.photo_folder.is_dir():
         parser.error(f"photo folder does not exist: {args.photo_folder}")
 
-    model = os.getenv("GEMINI_MODEL")
+    model = os.getenv("GEMINI_MODEL") or os.getenv("MODEL_NAME")
     if not model:
-        parser.error("Set GEMINI_MODEL in the environment or repository-root .env file")
+        parser.error("Set GEMINI_MODEL or MODEL_NAME in the environment or repository-root .env file")
     if "," in model:
         parser.error("GEMINI_MODEL must contain one model ID, not a comma-separated list")
 
@@ -132,15 +78,17 @@ def main() -> int:
         file=sys.stderr,
     )
 
-    from google import genai
+    from .agents.gemini_client import get_genai_client
 
-    with genai.Client() as client:
-        for photo_path in selected_paths:
-            curated = _curate_photo(client, model, photo_path)
-            print(
-                json.dumps(
-                    {"file": photo_path.name, **curated.model_dump()},
-                    ensure_ascii=False,
-                )
+    client, resolved_model, mode = get_genai_client()
+    active_model = model or resolved_model
+    print(f"Using model={active_model} via {mode}", file=sys.stderr)
+    for photo_path in selected_paths:
+        curated = _curate_photo(client, active_model, photo_path)
+        print(
+            json.dumps(
+                {"file": photo_path.name, **curated.model_dump()},
+                ensure_ascii=False,
             )
+        )
     return 0

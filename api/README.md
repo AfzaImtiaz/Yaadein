@@ -1,4 +1,4 @@
-# Yaadein API (Member B)
+# Yaadein API
 Local run:
 ```
 cd api && python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate

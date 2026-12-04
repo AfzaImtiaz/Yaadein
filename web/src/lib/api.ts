@@ -89,6 +89,21 @@ export interface TripDetailResponse {
   isOwner: boolean
 }
 
+export interface ProfilePhotoItem extends TripPhoto {
+  tripId: string
+  tripName: string
+  joinCode: string
+  isTripOwner: boolean
+}
+
+export interface MyPhotosResponse {
+  uid: string
+  tripsCount: number
+  totalPhotos: number
+  heldCount: number
+  photos: ProfilePhotoItem[]
+}
+
 export interface NudgeItem {
   uid: string
   name: string
@@ -163,9 +178,19 @@ export const api = {
       fileName?: string
     },
   ) =>
-    apiFetch<{ ok: boolean; duplicate?: boolean }>(`/trips/${tripId}/photos/register`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
+    apiFetch<{ ok: boolean; duplicate?: boolean; heldForReview?: boolean; sensitiveType?: string | null }>(
+      `/trips/${tripId}/photos/register`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  getMyPhotos: () => apiFetch<MyPhotosResponse>('/me/photos'),
+
+  deletePhoto: (tripId: string, photoId: string) =>
+    apiFetch<{ ok: boolean; photoId: string; tripId: string }>(`/trips/${tripId}/photos/${photoId}`, {
+      method: 'DELETE',
     }),
 
   processTrip: (tripId: string, sync = false) =>

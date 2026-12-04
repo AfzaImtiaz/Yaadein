@@ -49,6 +49,17 @@ async function readExif(file: File): Promise<{ takenAt: string | null; lat: numb
   }
 }
 
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif|tiff?)$/i
+
+export function isSupportedImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) {
+    // Browsers on Windows/Linux generally cannot decode HEIC/HEIF in <img>
+    if (file.type === 'image/heic' || file.type === 'image/heif') return false
+    return true
+  }
+  return IMAGE_EXT_RE.test(file.name)
+}
+
 function loadImageElement(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file)
@@ -57,9 +68,9 @@ function loadImageElement(file: File): Promise<HTMLImageElement> {
       URL.revokeObjectURL(url)
       resolve(img)
     }
-    img.onerror = (err) => {
+    img.onerror = () => {
       URL.revokeObjectURL(url)
-      reject(err)
+      reject(new Error(`Could not decode "${file.name}". Supported formats: JPG, PNG, WebP.`))
     }
     img.src = url
   })
@@ -96,26 +107,31 @@ function computeCanvasDHash(img: HTMLImageElement): string {
 }
 
 function render768ThumbnailB64(img: HTMLImageElement): string {
-  const maxDim = 768
-  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height))
-  const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale))
-  const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale))
-
+  const natW = img.naturalWidth || img.width
+  const natH = img.naturalHeight || img.height
   const canvas = document.createElement('canvas')
-  canvas.width = w
-  canvas.height = h
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Canvas 2D context unavailable')
-  ctx.drawImage(img, 0, 0, w, h)
 
-  // Keep payload comfortably under Firestore / API cap
-  let quality = 0.82
-  let dataUrl = canvas.toDataURL('image/jpeg', quality)
-  while (dataUrl.length > 320000 && quality > 0.45) {
-    quality -= 0.1
-    dataUrl = canvas.toDataURL('image/jpeg', quality)
+  for (const maxDim of [768, 640, 512, 384]) {
+    const scale = Math.min(1, maxDim / Math.max(natW, natH))
+    const w = Math.max(1, Math.round(natW * scale))
+    const h = Math.max(1, Math.round(natH * scale))
+    canvas.width = w
+    canvas.height = h
+    ctx.clearRect(0, 0, w, h)
+    ctx.drawImage(img, 0, 0, w, h)
+
+    for (let quality = 0.82; quality >= 0.44; quality -= 0.1) {
+      const dataUrl = canvas.toDataURL('image/jpeg', quality)
+      const b64 = dataUrl.split(',')[1] || ''
+      if (b64.length <= 325000) {
+        return b64
+      }
+    }
   }
-  return dataUrl.split(',')[1] || ''
+
+  return (canvas.toDataURL('image/jpeg', 0.4).split(',')[1] || '').slice(0, 349000)
 }
 
 export async function preparePhotoForUpload(file: File): Promise<PreparedPhoto> {

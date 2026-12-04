@@ -4,7 +4,9 @@ import './App.css'
 import { DatePickerField } from './components/DatePickerField'
 import {
   api,
+  type MyPhotosResponse,
   type NudgeItem,
+  type ProfilePhotoItem,
   type TripDetailResponse,
   type TripPhoto,
   type TripSummary,
@@ -12,11 +14,12 @@ import {
 import { isFirebaseConfigured } from './lib/firebase'
 import {
   clusterPhotosByTrip,
+  isSupportedImageFile,
   preparePhotoForUpload,
   type TripCluster,
 } from './lib/photoProcessor'
 
-type Screen = 'home' | 'find' | 'create' | 'join' | 'album'
+type Screen = 'home' | 'find' | 'create' | 'join' | 'album' | 'profile'
 type CaptionLang = 'en' | 'roman_ur' | 'ur_script'
 
 function thumbSrc(b64?: string | null): string | undefined {
@@ -82,7 +85,19 @@ function App() {
     total: number
     label: string
   } | null>(null)
+  const [uploadNotice, setUploadNotice] = useState('')
+  const [isDraggingOver, setIsDraggingOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  // Profile & My uploaded files
+  const [profileData, setProfileData] = useState<MyPhotosResponse | null>(null)
+  const [loadingProfile, setLoadingProfile] = useState(false)
+  const [profileNameDraft, setProfileNameDraft] = useState(
+    () => localStorage.getItem('yaadein_name') || '',
+  )
+  const [profileNotice, setProfileNotice] = useState('')
+  const [deletingPhotoId, setDeletingPhotoId] = useState<string | null>(null)
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({})
 
   // Librarian (Ask your album)
   const [askInput, setAskInput] = useState('')
@@ -128,6 +143,26 @@ function App() {
       setGlobalError(err instanceof Error ? err.message : 'Failed to load trip')
     }
   }, [])
+
+  const loadProfile = useCallback(async () => {
+    setLoadingProfile(true)
+    setGlobalError('')
+    try {
+      const res = await api.getMyPhotos()
+      setProfileData(res)
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : 'Failed to load profile files')
+    } finally {
+      setLoadingProfile(false)
+    }
+  }, [])
+
+  const openProfile = () => {
+    setProfileNameDraft(displayName)
+    setProfileNotice('')
+    setScreen('profile')
+    loadProfile()
+  }
 
   // Initial data load on mount
   useEffect(() => {
@@ -179,6 +214,7 @@ function App() {
     setActiveTripId(tripId)
     setAskResult(null)
     setNudges(null)
+    setUploadNotice('')
     setDetail(null)
     setScreen('album')
     loadTripDetail(tripId)
@@ -186,37 +222,110 @@ function App() {
 
   async function uploadAndProcessFiles(tripId: string, files: File[]) {
     if (!files.length) return
-    const capped = files.slice(0, 200)
-    setUploadProgress({ done: 0, total: capped.length, label: 'Reading EXIF & creating 768px thumbnails...' })
+    const supported = files.filter(isSupportedImageFile)
+    const unsupportedCount = files.length - supported.length
+    if (!supported.length) {
+      setGlobalError('No supported image files found. Please choose JPG, PNG, or WebP photos.')
+      return
+    }
+
+    const capped = supported.slice(0, 200)
+    setUploadProgress({
+      done: 0,
+      total: capped.length,
+      label: `Preparing ${capped.length} photo(s) (EXIF + 768px thumbnails)...`,
+    })
+    setUploadNotice('')
     setGlobalError('')
 
-    try {
-      for (let i = 0; i < capped.length; i++) {
-        const prepared = await preparePhotoForUpload(capped[i])
-        setUploadProgress({
-          done: i,
-          total: capped.length,
-          label: `Uploading ${i + 1} of ${capped.length}: ${prepared.fileName}`,
-        })
-        await api.registerPhoto(tripId, {
-          photoId: prepared.photoId,
-          thumbB64: prepared.thumbB64,
-          takenAt: prepared.takenAt,
-          lat: prepared.lat,
-          lng: prepared.lng,
-          hash: prepared.hash,
-          fileName: prepared.fileName,
-        })
-      }
+    let completed = 0
+    let uploadedCount = 0
+    let preHeldCount = 0
+    let limitReached = false
+    const skippedFiles: string[] = []
+    if (unsupportedCount > 0) {
+      skippedFiles.push(`${unsupportedCount} unsupported file(s)`)
+    }
+    if (supported.length > 200) {
+      skippedFiles.push(`${supported.length - 200} over the 200-photo trip cap`)
+    }
 
-      setUploadProgress({
-        done: capped.length,
-        total: capped.length,
-        label: 'Starting Trip Concierge AI pipeline...',
-      })
-      await api.processTrip(tripId)
-      await loadTripDetail(tripId)
-      await loadTrips()
+    let cursor = 0
+    const workerCount = Math.min(3, capped.length)
+
+    const uploadWithRetry = async (file: File) => {
+      const prepared = await preparePhotoForUpload(file)
+      const payload = {
+        photoId: prepared.photoId,
+        thumbB64: prepared.thumbB64,
+        takenAt: prepared.takenAt,
+        lat: prepared.lat,
+        lng: prepared.lng,
+        hash: prepared.hash,
+        fileName: prepared.fileName,
+      }
+      try {
+        return await api.registerPhoto(tripId, payload)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : ''
+        if (msg.includes('limit') || msg.includes('429')) throw err
+        // Single transient retry for shaky mobile connections
+        await new Promise((r) => window.setTimeout(r, 450))
+        return api.registerPhoto(tripId, payload)
+      }
+    }
+
+    try {
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (cursor < capped.length && !limitReached) {
+            const idx = cursor++
+            const file = capped[idx]
+            try {
+              const res = await uploadWithRetry(file)
+              uploadedCount += 1
+              if (res.heldForReview) preHeldCount += 1
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Upload failed'
+              if (msg.toLowerCase().includes('limit')) {
+                limitReached = true
+                skippedFiles.push(msg)
+              } else {
+                skippedFiles.push(`${file.name} (${msg})`)
+              }
+            } finally {
+              completed += 1
+              setUploadProgress({
+                done: completed,
+                total: capped.length,
+                label: `Uploaded ${uploadedCount} of ${capped.length} · ${file.name}`,
+              })
+            }
+          }
+        }),
+      )
+
+      if (uploadedCount > 0) {
+        setUploadProgress({
+          done: capped.length,
+          total: capped.length,
+          label: 'Starting Trip Concierge AI pipeline (checking receipts/IDs, duplicates & chapters)...',
+        })
+        await api.processTrip(tripId)
+        await loadTripDetail(tripId)
+        await loadTrips()
+
+        const parts = [`Uploaded ${uploadedCount} photo(s) — AI agents are scanning & organizing your album.`]
+        if (preHeldCount > 0) {
+          parts.push(`${preHeldCount} item(s) flagged for human review.`)
+        }
+        if (skippedFiles.length > 0) {
+          parts.push(`Skipped: ${skippedFiles.slice(0, 3).join(', ')}${skippedFiles.length > 3 ? '...' : ''}.`)
+        }
+        setUploadNotice(parts.join(' '))
+      } else if (skippedFiles.length > 0) {
+        setGlobalError(`Could not upload photos: ${skippedFiles.slice(0, 3).join(', ')}`)
+      }
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : 'Photo upload failed')
     } finally {
@@ -273,8 +382,13 @@ function App() {
   }
 
   async function handleScanMixedPhotos(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files || [])
-    if (!files.length) return
+    const rawFiles = Array.from(e.target.files || [])
+    e.target.value = ''
+    const files = rawFiles.filter(isSupportedImageFile)
+    if (!files.length) {
+      if (rawFiles.length) setGlobalError('Please select JPG, PNG, or WebP photos.')
+      return
+    }
     setScanningClusters(true)
     setGlobalError('')
     try {
@@ -331,6 +445,57 @@ function App() {
       await loadTripDetail(activeTripId)
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : 'Review action failed')
+    }
+  }
+
+  function toggleReveal(photoId: string) {
+    setRevealedIds((prev) => ({ ...prev, [photoId]: !prev[photoId] }))
+  }
+
+  async function handleDeletePhotoFromAlbum(photo: TripPhoto) {
+    if (!activeTripId) return
+    const label = photo.fileName || 'this file'
+    if (!window.confirm(`Remove "${label}" permanently from this trip?`)) return
+    setDeletingPhotoId(photo.id)
+    setGlobalError('')
+    try {
+      await api.deletePhoto(activeTripId, photo.id)
+      if (selectedPhoto?.id === photo.id) setSelectedPhoto(null)
+      await Promise.all([loadTripDetail(activeTripId), loadTrips()])
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : 'Could not remove file')
+    } finally {
+      setDeletingPhotoId(null)
+    }
+  }
+
+  async function handleDeleteProfilePhoto(photo: ProfilePhotoItem) {
+    const label = photo.fileName || 'this file'
+    if (!window.confirm(`Remove "${label}" from "${photo.tripName}" and your profile?`)) return
+    setDeletingPhotoId(photo.id)
+    setGlobalError('')
+    setProfileNotice('')
+    try {
+      await api.deletePhoto(photo.tripId, photo.id)
+      setProfileData((prev) => {
+        if (!prev) return prev
+        const nextPhotos = prev.photos.filter((p) => !(p.id === photo.id && p.tripId === photo.tripId))
+        const nextHeld = nextPhotos.filter(
+          (p) => p.flags?.sensitive && p.reviewStatus === 'pending',
+        ).length
+        return {
+          ...prev,
+          totalPhotos: nextPhotos.length,
+          heldCount: nextHeld,
+          photos: nextPhotos,
+        }
+      })
+      setProfileNotice(`Removed "${label}" from ${photo.tripName}.`)
+      await loadTrips()
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : 'Could not remove file')
+    } finally {
+      setDeletingPhotoId(null)
     }
   }
 
@@ -442,14 +607,12 @@ function App() {
           <button onClick={() => { setScreen('home'); loadTrips() }}>My memories</button>
           <button onClick={() => setScreen('find')}>Find my trip</button>
           <button onClick={() => setScreen('create')}>Create album</button>
+          <button onClick={openProfile}>My profile</button>
         </div>
         <button
           className="avatar"
-          title={displayName ? `Signed in as ${displayName}` : 'Set your display name'}
-          onClick={() => {
-            const next = window.prompt('Your display name:', displayName)
-            if (next !== null && next.trim()) saveDisplayName(next)
-          }}
+          title={displayName ? `${displayName} · Open profile` : 'Open your profile'}
+          onClick={openProfile}
         >
           {avatarInitial}
         </button>
@@ -815,13 +978,51 @@ function App() {
             </div>
           </div>
 
+          {uploadProgress && (
+            <div className="progress-banner" role="status">
+              <div className="progress-label">{uploadProgress.label}</div>
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${Math.round((uploadProgress.done / Math.max(uploadProgress.total, 1)) * 100)}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {uploadNotice && (
+            <div className="status-banner">
+              <span>{uploadNotice}</span>
+              <button className="text-btn" onClick={() => setUploadNotice('')}>Dismiss</button>
+            </div>
+          )}
+
           {!detail ? (
             <div className="empty-box">Loading shared trip album...</div>
           ) : (
             <>
               {/* Hero summary + Invite QR */}
               <div className="album-header-grid">
-                <div className="album-header-card">
+                <div
+                  className={`album-header-card ${isDraggingOver ? 'drop-active' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    if (!isDraggingOver) setIsDraggingOver(true)
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.currentTarget === e.target) setIsDraggingOver(false)
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    setIsDraggingOver(false)
+                    const dropped = Array.from(e.dataTransfer.files || [])
+                    if (dropped.length && activeTripId && !uploadProgress) {
+                      uploadAndProcessFiles(activeTripId, dropped)
+                    }
+                  }}
+                >
                   <div className="album-title-row">
                     <span className="eyebrow">
                       {formatDateRange(detail.trip.startDate, detail.trip.endDate)} · CODE {detail.trip.joinCode}
@@ -873,20 +1074,9 @@ function App() {
                       {detail.trip.status === 'processing' ? 'Pipeline running...' : 'Run AI Agents ✳'}
                     </button>
                   </div>
-
-                  {uploadProgress && (
-                    <div className="progress-wrap">
-                      <div className="progress-label">{uploadProgress.label}</div>
-                      <div className="progress-track">
-                        <div
-                          className="progress-fill"
-                          style={{
-                            width: `${Math.round((uploadProgress.done / Math.max(uploadProgress.total, 1)) * 100)}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
+                  <p className="drop-hint">
+                    Tip: drag &amp; drop photos here anytime. Receipts, CNICs &amp; ID cards are automatically held for human review.
+                  </p>
                 </div>
 
                 <div className="qr-card">
@@ -988,7 +1178,9 @@ function App() {
                   </div>
                   <div className="review-grid">
                     {reviewQueue.map((photo) => {
-                      const isSensitive = photo.flags?.sensitive
+                      const isSensitive = Boolean(photo.flags?.sensitive)
+                      const isRevealed = Boolean(revealedIds[photo.id])
+                      const canDelete = detail.isOwner || photo.uploaderUid === detail.viewerUid
                       const reason = isSensitive
                         ? `Privacy hold: detected ${photo.flags.sensitiveType || 'sensitive document'}`
                         : `Near-duplicate: ${photo.flags.duplicateReason || 'kept sharper shot'}`
@@ -999,35 +1191,55 @@ function App() {
                               <img
                                 src={thumbSrc(photo.thumbB64)}
                                 alt={photo.altText || 'Photo pending review'}
-                                className={isSensitive ? 'blurred-sensitive' : ''}
+                                className={isSensitive && !isRevealed ? 'blurred-sensitive' : ''}
                               />
                             ) : (
                               <div className="trip-placeholder">Hidden for privacy</div>
                             )}
                             <span className="review-badge">
-                              {isSensitive ? `🔒 ${photo.flags.sensitiveType}` : '♊ Duplicate'}
+                              {isSensitive ? `🔒 ${photo.flags.sensitiveType || 'sensitive'}` : '♊ Duplicate'}
                             </span>
+                            {isSensitive && photo.thumbB64 && (
+                              <button
+                                type="button"
+                                className="reveal-chip"
+                                onClick={() => toggleReveal(photo.id)}
+                              >
+                                {isRevealed ? 'Blur preview' : 'Reveal to review'}
+                              </button>
+                            )}
                           </div>
                           <div className="review-body">
                             <p>{reason}</p>
-                            {detail.isOwner ? (
-                              <div className="review-actions">
+                            <div className="review-actions">
+                              {detail.isOwner ? (
+                                <>
+                                  <button
+                                    className="primary-btn compact-btn"
+                                    onClick={() => handleReview(photo.id, 'approve')}
+                                  >
+                                    Approve hide
+                                  </button>
+                                  <button
+                                    className="light-btn compact-btn"
+                                    onClick={() => handleReview(photo.id, 'restore')}
+                                  >
+                                    Restore
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="muted">Waiting for trip owner approval</span>
+                              )}
+                              {canDelete && (
                                 <button
-                                  className="primary-btn compact-btn"
-                                  onClick={() => handleReview(photo.id, 'approve')}
+                                  className="danger-btn compact-btn"
+                                  disabled={deletingPhotoId === photo.id}
+                                  onClick={() => handleDeletePhotoFromAlbum(photo)}
                                 >
-                                  Approve hide
+                                  {deletingPhotoId === photo.id ? 'Removing...' : 'Remove'}
                                 </button>
-                                <button
-                                  className="light-btn compact-btn"
-                                  onClick={() => handleReview(photo.id, 'restore')}
-                                >
-                                  Restore
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="muted">Waiting for trip owner approval</span>
-                            )}
+                              )}
+                            </div>
                           </div>
                         </div>
                       )
@@ -1156,6 +1368,161 @@ function App() {
         </section>
       )}
 
+      {screen === 'profile' && (
+        <section className="profile-page">
+          <div className="album-topbar">
+            <button className="back-btn" onClick={() => { setScreen('home'); loadTrips() }}>
+              ← Back to memories
+            </button>
+            <button className="light-btn compact-btn" onClick={loadProfile} disabled={loadingProfile}>
+              {loadingProfile ? 'Refreshing...' : 'Refresh files ↻'}
+            </button>
+          </div>
+
+          <div className="profile-header-card">
+            <div className="profile-identity">
+              <div className="profile-avatar-lg">{avatarInitial}</div>
+              <div>
+                <span className="eyebrow">YOUR PROFILE · UPLOADED FILES</span>
+                <h1>{displayName || 'Yaadein Explorer'}</h1>
+                <p className="muted">
+                  Manage your display name and remove any photo, receipt, or ID file you uploaded across your trips.
+                </p>
+              </div>
+            </div>
+
+            <form
+              className="profile-name-form"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (!profileNameDraft.trim()) return
+                saveDisplayName(profileNameDraft)
+                setProfileNotice('Display name updated.')
+              }}
+            >
+              <input
+                value={profileNameDraft}
+                onChange={(e) => setProfileNameDraft(e.target.value)}
+                placeholder="Your display name"
+              />
+              <button className="primary-btn compact-btn" type="submit">
+                Save name
+              </button>
+            </form>
+
+            {profileData && (
+              <div className="profile-stats">
+                <span className="member-pill">
+                  Trips joined · <strong>{profileData.tripsCount}</strong>
+                </span>
+                <span className="member-pill">
+                  Files uploaded · <strong>{profileData.totalPhotos}</strong>
+                </span>
+                <span className="member-pill">
+                  Held for review · <strong>{profileData.heldCount}</strong>
+                </span>
+              </div>
+            )}
+          </div>
+
+          {profileNotice && (
+            <div className="status-banner">
+              <span>{profileNotice}</span>
+              <button className="text-btn" onClick={() => setProfileNotice('')}>Dismiss</button>
+            </div>
+          )}
+
+          {loadingProfile && !profileData ? (
+            <div className="empty-box">Loading your uploaded files...</div>
+          ) : !profileData || profileData.photos.length === 0 ? (
+            <div className="empty-box">
+              <p>You haven&apos;t uploaded any files yet. Join or create a trip album to add photos!</p>
+              <div className="empty-actions">
+                <button className="primary-btn" onClick={() => setScreen('create')}>
+                  Create an album ↗
+                </button>
+                <button className="light-btn" onClick={() => setScreen('find')}>
+                  Find my trip ✨
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="profile-files-grid">
+              {profileData.photos.map((photo) => {
+                const isSensitive = Boolean(photo.flags?.sensitive)
+                const isRevealed = Boolean(revealedIds[photo.id])
+                const statusLabel = isSensitive
+                  ? `🔒 Held (${photo.flags.sensitiveType || 'sensitive'})`
+                  : photo.flags?.duplicateOf
+                    ? '♊ Duplicate hidden'
+                    : photo.flags?.hidden
+                      ? 'Hidden'
+                      : '✓ Visible in album'
+                return (
+                  <div className="profile-file-card" key={`${photo.tripId}_${photo.id}`}>
+                    <div className="review-thumb-wrap">
+                      {photo.thumbB64 ? (
+                        <img
+                          src={thumbSrc(photo.thumbB64)}
+                          alt={photo.altText || photo.fileName || 'Uploaded file'}
+                          className={isSensitive && !isRevealed ? 'blurred-sensitive' : ''}
+                        />
+                      ) : (
+                        <div className="trip-placeholder">No preview</div>
+                      )}
+                      <span className="review-badge">{statusLabel}</span>
+                      {isSensitive && photo.thumbB64 && (
+                        <button
+                          type="button"
+                          className="reveal-chip"
+                          onClick={() => toggleReveal(photo.id)}
+                        >
+                          {isRevealed ? 'Blur' : 'Reveal'}
+                        </button>
+                      )}
+                    </div>
+                    <div className="profile-file-body">
+                      <div className="profile-file-meta">
+                        <strong className="profile-file-name">
+                          {photo.fileName || photo.scene || photo.id}
+                        </strong>
+                        <button
+                          type="button"
+                          className="text-btn profile-trip-link"
+                          onClick={() => openTrip(photo.tripId)}
+                        >
+                          {photo.tripName} ({photo.joinCode}) ↗
+                        </button>
+                      </div>
+                      <p className="muted">
+                        {photo.captionEn || 'Pending AI curation'}
+                      </p>
+                      <div className="review-actions">
+                        <button
+                          type="button"
+                          className="light-btn compact-btn"
+                          onClick={() => openTrip(photo.tripId)}
+                        >
+                          Open album
+                        </button>
+                        <button
+                          type="button"
+                          className="danger-btn compact-btn"
+                          disabled={deletingPhotoId === photo.id}
+                          onClick={() => handleDeleteProfilePhoto(photo)}
+                        >
+                          {deletingPhotoId === photo.id ? 'Removing...' : 'Remove file'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {selectedPhoto && (
         <div className="lightbox" role="dialog" aria-modal="true" onClick={() => setSelectedPhoto(null)}>
           <div className="lightbox-card" onClick={(e) => e.stopPropagation()}>
@@ -1191,6 +1558,17 @@ function App() {
                       #{t}
                     </span>
                   ))}
+                </div>
+              )}
+              {detail && (detail.isOwner || selectedPhoto.uploaderUid === detail.viewerUid) && (
+                <div className="lightbox-actions">
+                  <button
+                    className="danger-btn compact-btn"
+                    disabled={deletingPhotoId === selectedPhoto.id}
+                    onClick={() => handleDeletePhotoFromAlbum(selectedPhoto)}
+                  >
+                    {deletingPhotoId === selectedPhoto.id ? 'Removing...' : 'Remove file from trip'}
+                  </button>
                 </div>
               )}
             </div>

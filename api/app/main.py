@@ -13,7 +13,7 @@ from firebase_admin import firestore
 from google.api_core.exceptions import AlreadyExists
 from pydantic import BaseModel, Field
 
-from .db import get_db
+from .db import get_db, init_firebase
 from .pipeline import log, run_pipeline, set_status
 
 MAX_PHOTOS_PER_TRIP = 200
@@ -43,8 +43,7 @@ def current_uid(authorization: str = Header(default="")) -> str:
 
     try:
         # Initialize Firebase Admin before token verification.
-        if not firebase_admin._apps:
-            firebase_admin.initialize_app()
+        init_firebase()
 
         decoded_token = fb_auth.verify_id_token(authorization[7:])
         return decoded_token["uid"]

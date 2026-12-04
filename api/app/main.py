@@ -85,13 +85,13 @@ class JoinTrip(BaseModel):
 
 class RegisterPhoto(BaseModel):
     photoId: str = Field(min_length=1, max_length=64)
-    storagePath: str
-    thumbPath: str
+    storagePath: Optional[str] = None
+    thumbPath: Optional[str] = None
+    thumbB64: Optional[str] = Field(default=None, max_length=250000)
     takenAt: Optional[str] = None
     lat: Optional[float] = None
     lng: Optional[float] = None
     hash: Optional[str] = None
-
 
 class Review(BaseModel):
     photoId: str
@@ -154,64 +154,28 @@ def join_trip(trip_id: str, body: JoinTrip, uid: str = Depends(current_uid)):
 
 
 @app.post("/trips/{trip_id}/photos/register")
-def register_photo(
-    trip_id: str,
-    body: RegisterPhoto,
-    uid: str = Depends(current_uid),
-):
+def register_photo(trip_id: str, body: RegisterPhoto, uid: str = Depends(current_uid)):
     require_member(trip_id, uid)
-
-    prefix = f"trips/{trip_id}/{uid}/"
-
-    if not (
-        body.storagePath.startswith(prefix)
-        and body.thumbPath.startswith(prefix)
-    ):
-        raise HTTPException(
-            400, "Storage path must be inside your own upload folder"
-        )
-
+    if body.storagePath or body.thumbPath:
+        prefix = f"trips/{trip_id}/{uid}/"
+        if not ((body.storagePath or "").startswith(prefix) and (body.thumbPath or "").startswith(prefix)):
+            raise HTTPException(400, "Storage path must be inside your own upload folder")
     photos = trip_ref(trip_id).collection("photos")
-
-    if len(photos.limit(MAX_PHOTOS_PER_TRIP).get()) >= MAX_PHOTOS_PER_TRIP:
-        raise HTTPException(
-            429, f"Trip photo limit ({MAX_PHOTOS_PER_TRIP}) reached"
-        )
-
+    if len(photos.select([]).limit(MAX_PHOTOS_PER_TRIP).get()) >= MAX_PHOTOS_PER_TRIP:
+        raise HTTPException(429, f"Trip photo limit ({MAX_PHOTOS_PER_TRIP}) reached")
     try:
         photos.document(body.photoId).create({
-            "uploaderUid": uid,
-            "storagePath": body.storagePath,
-            "thumbPath": body.thumbPath,
-            "takenAt": body.takenAt,
-            "lat": body.lat,
-            "lng": body.lng,
-            "hash": body.hash,
-            "tags": [],
-            "captionEn": None,
-            "captionUr": None,
-            "altText": None,
-            "quality": None,
-            "flags": {
-                "sensitive": False,
-                "sensitiveType": None,
-                "duplicateOf": None,
-                "hidden": False,
-            },
-            "chapterId": None,
-            "reviewStatus": "none",
-            "createdAt": firestore.SERVER_TIMESTAMP,
+            "uploaderUid": uid, "storagePath": body.storagePath, "thumbPath": body.thumbPath,
+            "thumbB64": body.thumbB64,
+            "takenAt": body.takenAt, "lat": body.lat, "lng": body.lng, "hash": body.hash,
+            "tags": [], "captionEn": None, "captionUr": None, "altText": None, "quality": None,
+            "flags": {"sensitive": False, "sensitiveType": None, "duplicateOf": None, "hidden": False},
+            "chapterId": None, "reviewStatus": "none", "createdAt": firestore.SERVER_TIMESTAMP,
         })
-
     except AlreadyExists:
         return {"ok": True, "duplicate": True}
-
-    trip_ref(trip_id).collection("members").document(uid).update({
-        "photoCount": firestore.Increment(1)
-    })
-
+    trip_ref(trip_id).collection("members").document(uid).update({"photoCount": firestore.Increment(1)})
     return {"ok": True}
-
 
 @app.post("/trips/{trip_id}/process", status_code=202)
 def process(

@@ -193,10 +193,15 @@ export const api = {
       method: 'DELETE',
     }),
 
-  processTrip: (tripId: string, sync = false) =>
-    apiFetch<{ status: string }>(`/trips/${tripId}/process${sync ? '?sync=true' : ''}`, {
+  processTrip: (tripId: string, sync = false, force = false) => {
+    const params = new URLSearchParams()
+    if (sync) params.set('sync', 'true')
+    if (force) params.set('force', 'true')
+    const qs = params.toString()
+    return apiFetch<{ status: string }>(`/trips/${tripId}/process${qs ? `?${qs}` : ''}`, {
       method: 'POST',
-    }),
+    })
+  },
 
   reviewPhoto: (tripId: string, photoId: string, action: 'approve' | 'restore' | 'hide') =>
     apiFetch<{ ok: boolean }>(`/trips/${tripId}/review`, {

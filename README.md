@@ -44,7 +44,7 @@ gcloud services enable run.googleapis.com aiplatform.googleapis.com firestore.go
 # Deploy FastAPI + multi-agent pipeline to Cloud Run
 gcloud run deploy yaadein-api --source ./api --region $REGION --allow-unauthenticated `
   --no-cpu-throttling --timeout 900 --max-instances 3 --memory 1Gi `
-  --set-env-vars "^@^GOOGLE_CLOUD_PROJECT=$PROJECT_ID@GOOGLE_CLOUD_LOCATION=us-central1@USE_VERTEXAI=true@MODEL_NAME=gemini-2.5-flash@ALLOWED_ORIGINS=https://$PROJECT_ID.web.app,https://$PROJECT_ID.firebaseapp.com,http://localhost:5173"
+  --set-env-vars "^@^GOOGLE_CLOUD_PROJECT=$PROJECT_ID@GOOGLE_CLOUD_LOCATION=global@USE_VERTEXAI=true@MODEL_NAME=gemini-3-flash-preview@ALLOWED_ORIGINS=https://$PROJECT_ID.web.app,https://$PROJECT_ID.firebaseapp.com,http://localhost:5173"
 ```
 
 Then set `VITE_API_URL` (the Cloud Run URL) and your Firebase Web config in `web/.env`, build, and deploy hosting + rules:

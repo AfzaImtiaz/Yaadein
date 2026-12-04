@@ -24,7 +24,8 @@ _PASSPORT_RE = re.compile(r"\b(passport|boarding\s*pass|visa\s*page)\b", re.IGNO
 _RECEIPT_RE = re.compile(
     r"\b(receipt|invoice|hotel\s*bill|restaurant\s*bill|utility\s*bill|fuel\s*bill|"
     r"electricity\s*bill|bill\s*slip|payment\s*slip|bank\s*slip|transaction\s*slip|"
-    r"cash\s*memo|tax\s*invoice|pos\s*slip|easypaisa|jazzcash|toll\s*slip)\b",
+    r"cash\s*memo|tax\s*invoice|pos\s*slip|easypaisa|jazzcash|toll\s*slip|"
+    r"prescription|handwritten\s*note|script|document)\b",
     re.IGNORECASE,
 )
 _SCREENSHOT_RE = re.compile(r"\b(screenshot|screen\s*shot)\b", re.IGNORECASE)
@@ -155,9 +156,13 @@ def _curate_single_doc(trip_id: str, doc_id: str, data: dict, client, model: str
         }
         next_review_status = review_status
 
+    tags = [t.strip().lower() for t in curated.tags[:8] if t.strip()]
+    if is_sensitive and "sensitive" not in tags:
+        tags.append("sensitive")
+
     get_db().collection("trips").document(trip_id).collection("photos").document(doc_id).update({
         "hash": photo_hash,
-        "tags": [t.strip().lower() for t in curated.tags[:8] if t.strip()],
+        "tags": tags,
         "scene": curated.scene,
         "peopleCount": curated.people_count,
         "quality": round(float(curated.quality), 3),
@@ -177,7 +182,7 @@ def _curate_single_doc(trip_id: str, doc_id: str, data: dict, client, model: str
     }
 
 
-def run(trip_id: str, log_fn=None) -> dict:
+def run(trip_id: str, log_fn=None, force: bool = False) -> dict:
     db = get_db()
     docs = list(
         db.collection("trips")
@@ -190,7 +195,7 @@ def run(trip_id: str, log_fn=None) -> dict:
     pending = []
     for doc in docs:
         data = doc.to_dict() or {}
-        if data.get("captionEn") is not None and data.get("quality") is not None and data.get("hash"):
+        if not force and data.get("captionEn") is not None and data.get("quality") is not None and data.get("hash"):
             continue
         pending.append((doc.id, data))
 
@@ -210,6 +215,7 @@ def run(trip_id: str, log_fn=None) -> dict:
     analysed = 0
     sensitive_count = 0
     failed = 0
+    first_error = None
 
     with ThreadPoolExecutor(max_workers=5) as pool:
         futures = {
@@ -226,6 +232,8 @@ def run(trip_id: str, log_fn=None) -> dict:
                     sensitive_count += 1
             except Exception as exc:
                 failed += 1
+                if first_error is None:
+                    first_error = str(exc)
                 logger.exception("Curator failed for photo %s in trip %s", doc_id, trip_id)
                 # Populate safe fallback metadata so downstream agents can continue
                 try:
@@ -247,7 +255,7 @@ def run(trip_id: str, log_fn=None) -> dict:
     if sensitive_count:
         summary_msg += f" · held {sensitive_count} sensitive item(s) for owner approval"
     if failed:
-        summary_msg += f" · {failed} used fallback metadata"
+        summary_msg += f" · {failed} failed Gemini ({first_error})"
     if log_fn:
         log_fn(trip_id, "Curator", summary_msg)
 

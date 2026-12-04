@@ -468,6 +468,7 @@ def process(
     trip_id: str,
     background: BackgroundTasks,
     sync: bool = Query(default=False),
+    force: bool = Query(default=False),
     uid: str = Depends(current_uid),
 ):
     trip_data = require_member(trip_id, uid)
@@ -477,10 +478,10 @@ def process(
 
     set_status(trip_id, "processing")
     if sync:
-        run_pipeline(trip_id)
+        run_pipeline(trip_id, force=force)
         return {"status": "completed"}
 
-    background.add_task(run_pipeline, trip_id)
+    background.add_task(run_pipeline, trip_id, force=force)
     return {"status": "started"}
 
 

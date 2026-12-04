@@ -427,11 +427,11 @@ function App() {
     }
   }
 
-  async function handleRunPipeline() {
+  async function handleRunPipeline(force = false) {
     if (!activeTripId) return
     setGlobalError('')
     try {
-      await api.processTrip(activeTripId)
+      await api.processTrip(activeTripId, false, force)
       await loadTripDetail(activeTripId)
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : 'Could not start agent pipeline')
@@ -1069,9 +1069,16 @@ function App() {
                     <button
                       className="light-btn"
                       disabled={detail.trip.status === 'processing' || detail.photos.length === 0}
-                      onClick={handleRunPipeline}
+                      onClick={() => handleRunPipeline(false)}
                     >
                       {detail.trip.status === 'processing' ? 'Pipeline running...' : 'Run AI Agents ✳'}
+                    </button>
+                    <button
+                      className="text-btn"
+                      disabled={detail.trip.status === 'processing' || detail.photos.length === 0}
+                      onClick={() => handleRunPipeline(true)}
+                    >
+                      Re-scan all photos ↻
                     </button>
                   </div>
                   <p className="drop-hint">

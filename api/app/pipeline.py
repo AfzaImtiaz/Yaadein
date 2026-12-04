@@ -26,9 +26,9 @@ def set_status(trip_id: str, status: str) -> None:
     get_db().collection("trips").document(trip_id).update({"status": status})
 
 
-def run_pipeline(trip_id: str) -> None:
+def run_pipeline(trip_id: str, force: bool = False) -> None:
     try:
-        run_trip_pipeline(trip_id, log_fn=log, set_status_fn=set_status)
+        run_trip_pipeline(trip_id, log_fn=log, set_status_fn=set_status, force=force)
     except Exception:
         # Error already logged and status already marked "error" inside run_trip_pipeline
         pass

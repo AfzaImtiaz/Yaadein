@@ -7,7 +7,7 @@ from . import curator, dedup, storyteller
 logger = logging.getLogger(__name__)
 
 
-def run_trip_pipeline(trip_id: str, log_fn, set_status_fn) -> dict:
+def run_trip_pipeline(trip_id: str, log_fn, set_status_fn, force: bool = False) -> dict:
     db = get_db()
     trip_snap = db.collection("trips").document(trip_id).get()
     if not trip_snap.exists:
@@ -16,7 +16,7 @@ def run_trip_pipeline(trip_id: str, log_fn, set_status_fn) -> dict:
     try:
         log_fn(trip_id, "Trip Concierge", "Starting multi-agent pipeline (Curator → Dedup → Storyteller)")
 
-        curator_res = curator.run(trip_id, log_fn=log_fn)
+        curator_res = curator.run(trip_id, log_fn=log_fn, force=force)
         dedup_res = dedup.run(trip_id, log_fn=log_fn)
         story_res = storyteller.run(trip_id, log_fn=log_fn)
 

@@ -12,8 +12,8 @@ from ..db import get_project_id
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-DEFAULT_MODEL = "gemini-2.5-flash"
-DEFAULT_LOCATION = "us-central1"
+DEFAULT_MODEL = "gemini-3-flash-preview"
+DEFAULT_LOCATION = "global"
 
 
 def get_model_name() -> str:

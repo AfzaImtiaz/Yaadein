@@ -363,3 +363,67 @@ def test_full_trip_lifecycle(fake_env):
     my_trips = main_mod.list_my_trips(uid="ali_uid")
     assert len(my_trips["trips"]) == 1
     assert my_trips["trips"][0]["photoCount"] == 4
+
+    # 12. Filename pre-hold detection for ID card / receipt goes straight to human review
+    pre_id = main_mod.register_photo(
+        trip_id,
+        main_mod.RegisterPhoto(
+            photoId="p_cnic",
+            thumbB64=b64_other,
+            takenAt="2026-11-12T18:00:00Z",
+            hash="1111222233334444",
+            fileName="ali_cnic_front.jpg",
+        ),
+        uid="sara_uid",
+    )
+    assert pre_id["heldForReview"] is True
+    assert pre_id["sensitiveType"] == "id_card"
+
+    # Non-owner non-uploader cannot see pre-held photo pixels
+    detail_bilal_2 = main_mod.get_trip_detail(trip_id, uid="bilal_uid")
+    bilal_cnic = next(p for p in detail_bilal_2["photos"] if p["id"] == "p_cnic")
+    assert bilal_cnic["thumbB64"] is None
+
+    # 13. Curator metadata safeguard catches receipt/ID card even if Gemini sets sensitive.flag=False
+    curated_id_card = curator.CuratedPhoto(
+        tags=["id card", "document"],
+        scene="national id card",
+        people_count=1,
+        quality=0.8,
+        is_blurry=False,
+        sensitive=curator.SensitivePhotoFlag(flag=False, type="none"),
+        caption_en="Close-up of a national ID card",
+        caption_ur="Shanakhti card ki tasveer",
+        caption_ur_script="شناختی کارڈ کی تصویر",
+        alt_text="A national identity card on a table.",
+    )
+    flagged, ftype = curator._resolve_sensitive_flag(curated_id_card, {})
+    assert flagged is True
+    assert ftype == "id_card"
+
+    # 14. Profile files endpoint & removing files from profile
+    sara_profile = main_mod.list_my_photos(uid="sara_uid")
+    sara_ids = {p["id"] for p in sara_profile["photos"]}
+    assert {"p2", "p4", "p_cnic"}.issubset(sara_ids)
+    assert "p1" not in sara_ids
+
+    # Bilal cannot delete Sara's file
+    with pytest.raises(Exception) as exc_info:
+        main_mod.delete_photo(trip_id, "p_cnic", uid="bilal_uid")
+    assert getattr(exc_info.value, "status_code", None) == 403
+
+    # Sara removes her pre-held CNIC from her profile
+    del_res = main_mod.delete_photo(trip_id, "p_cnic", uid="sara_uid")
+    assert del_res["ok"] is True
+
+    sara_profile_after = main_mod.list_my_photos(uid="sara_uid")
+    assert "p_cnic" not in {p["id"] for p in sara_profile_after["photos"]}
+
+    # Owner removes p1 (a chapter photo), verify chapter + cover + photoCount stay consistent
+    assert main_mod.delete_photo(trip_id, "p1", uid="ali_uid")["ok"] is True
+    detail_after_del = main_mod.get_trip_detail(trip_id, uid="ali_uid")
+    remaining_ids = {p["id"] for p in detail_after_del["photos"]}
+    assert "p1" not in remaining_ids
+    assert detail_after_del["trip"]["coverPhotoId"] != "p1"
+    ali_member = next(m for m in detail_after_del["members"] if m["id"] == "ali_uid")
+    assert ali_member["photoCount"] == 1

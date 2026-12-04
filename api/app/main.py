@@ -1,6 +1,7 @@
 import io
 import logging
 import os
+import re
 import secrets
 import string
 import zipfile
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 from .agents import chaser, librarian
 from .agents.gemini_client import get_model_name, should_use_vertexai
 from .agents.photo_utils import load_photo_thumbnail_bytes
-from .db import get_db, get_project_id, init_firebase
+from .db import get_bucket, get_db, get_project_id, init_firebase
 from .pipeline import log, run_pipeline, set_status
 
 MAX_PHOTOS_PER_TRIP = 200
@@ -85,6 +86,63 @@ def new_code(n: int = 6) -> str:
         secrets.choice(string.ascii_uppercase + string.digits)
         for _ in range(n)
     )
+
+
+_FILENAME_SENSITIVE_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("id_card", re.compile(r"(cnic|nicop|id[\s_-]*card|identity[\s_-]*card|national[\s_-]*id|driving[\s_-]*licen[cs]e|aadhaar|b[\s_-]*form|atm[\s_-]*card|debit[\s_-]*card|credit[\s_-]*card)", re.IGNORECASE)),
+    ("passport", re.compile(r"(passport|boarding[\s_-]*pass)", re.IGNORECASE)),
+    ("receipt", re.compile(r"(receipt|invoice|cash[\s_-]*memo|pay[\s_-]*slip|bank[\s_-]*slip|challan|easypaisa|jazzcash|\bbill\b)", re.IGNORECASE)),
+    ("screenshot", re.compile(r"(screenshot|screen[\s_-]*shot)", re.IGNORECASE)),
+]
+
+
+def _detect_sensitive_filename(file_name: Optional[str]) -> Optional[str]:
+    if not file_name:
+        return None
+    stem = os.path.splitext(file_name)[0]
+    normalized = re.sub(r"[._-]+", " ", stem)
+    for sensitive_type, pattern in _FILENAME_SENSITIVE_RULES:
+        if pattern.search(normalized):
+            return sensitive_type
+    return None
+
+
+def _user_trip_docs(db, uid: str) -> list:
+    docs = list(db.collection("trips").where("memberUids", "array_contains", uid).stream())
+    if not docs:
+        docs = list(db.collection("trips").where("ownerUid", "==", uid).stream())
+    return docs
+
+
+def _is_photo_visible(pdata: dict) -> bool:
+    flags = pdata.get("flags") or {}
+    return not bool(flags.get("hidden")) and not bool(flags.get("sensitive"))
+
+
+def _pick_visible_cover_photo(ref, exclude_id: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
+    for doc in ref.collection("photos").stream():
+        if exclude_id and doc.id == exclude_id:
+            continue
+        pdata = doc.to_dict() or {}
+        if _is_photo_visible(pdata):
+            return doc.id, pdata.get("thumbB64")
+    return None, None
+
+
+def _delete_storage_blobs(pdata: dict) -> None:
+    bucket = get_bucket()
+    if not bucket:
+        return
+    for key in ("storagePath", "thumbPath"):
+        path = pdata.get(key)
+        if not path:
+            continue
+        try:
+            blob = bucket.blob(path)
+            if blob.exists():
+                blob.delete()
+        except Exception:
+            logger.warning("Failed deleting storage blob %s", path, exc_info=True)
 
 
 def _serialize_ts(val):
@@ -161,12 +219,7 @@ def health():
 @app.get("/trips")
 def list_my_trips(uid: str = Depends(current_uid)):
     db = get_db()
-    docs = list(db.collection("trips").where("memberUids", "array_contains", uid).stream())
-
-    # Fallback for any earlier trips created before memberUids was added
-    if not docs:
-        owner_docs = list(db.collection("trips").where("ownerUid", "==", uid).stream())
-        docs = owner_docs
+    docs = _user_trip_docs(db, uid)
 
     trips = []
     for doc in docs:
@@ -180,11 +233,11 @@ def list_my_trips(uid: str = Depends(current_uid)):
         if cover_id:
             cover_snap = doc.reference.collection("photos").document(cover_id).get()
             if cover_snap.exists:
-                cover_b64 = (cover_snap.to_dict() or {}).get("thumbB64")
+                cdata = cover_snap.to_dict() or {}
+                if _is_photo_visible(cdata):
+                    cover_b64 = cdata.get("thumbB64")
         if not cover_b64:
-            first_photos = list(doc.reference.collection("photos").limit(1).stream())
-            if first_photos:
-                cover_b64 = (first_photos[0].to_dict() or {}).get("thumbB64")
+            _, cover_b64 = _pick_visible_cover_photo(doc.reference)
 
         serialized = _serialize_doc(doc.id, data)
         serialized["tripId"] = doc.id
@@ -194,6 +247,43 @@ def list_my_trips(uid: str = Depends(current_uid)):
 
     trips.sort(key=lambda t: str(t.get("createdAt") or ""), reverse=True)
     return {"trips": trips}
+
+
+@app.get("/me/photos")
+def list_my_photos(uid: str = Depends(current_uid)):
+    db = get_db()
+    trip_docs = _user_trip_docs(db, uid)
+    items = []
+    held_count = 0
+
+    for tdoc in trip_docs:
+        tdata = tdoc.to_dict() or {}
+        trip_name = tdata.get("name", "Trip")
+        join_code = tdata.get("joinCode", "")
+        is_owner = tdata.get("ownerUid") == uid
+
+        for pdoc in tdoc.reference.collection("photos").stream():
+            pdata = pdoc.to_dict() or {}
+            if pdata.get("uploaderUid") != uid:
+                continue
+            flags = pdata.get("flags") or {}
+            if flags.get("sensitive") and pdata.get("reviewStatus") == "pending":
+                held_count += 1
+            item = _serialize_doc(pdoc.id, pdata)
+            item["tripId"] = tdoc.id
+            item["tripName"] = trip_name
+            item["joinCode"] = join_code
+            item["isTripOwner"] = is_owner
+            items.append(item)
+
+    items.sort(key=lambda p: str(p.get("createdAt") or p.get("takenAt") or ""), reverse=True)
+    return {
+        "uid": uid,
+        "tripsCount": len(trip_docs),
+        "totalPhotos": len(items),
+        "heldCount": held_count,
+        "photos": items,
+    }
 
 
 @app.post("/trips")
@@ -326,6 +416,9 @@ def register_photo(trip_id: str, body: RegisterPhoto, uid: str = Depends(current
     if len(photos.select([]).limit(MAX_PHOTOS_PER_TRIP).get()) >= MAX_PHOTOS_PER_TRIP:
         raise HTTPException(429, f"Trip photo limit ({MAX_PHOTOS_PER_TRIP}) reached")
 
+    pre_sensitive_type = _detect_sensitive_filename(body.fileName)
+    is_pre_held = pre_sensitive_type is not None
+
     try:
         photos.document(body.photoId).create({
             "uploaderUid": uid,
@@ -347,21 +440,27 @@ def register_photo(trip_id: str, body: RegisterPhoto, uid: str = Depends(current
             "altText": None,
             "quality": None,
             "flags": {
-                "sensitive": False,
-                "sensitiveType": None,
+                "sensitive": is_pre_held,
+                "sensitiveType": pre_sensitive_type,
                 "duplicateOf": None,
                 "duplicateReason": None,
-                "hidden": False,
+                "hidden": is_pre_held,
             },
             "chapterId": None,
-            "reviewStatus": "none",
+            "reviewStatus": "pending" if is_pre_held else "none",
             "createdAt": firestore.SERVER_TIMESTAMP,
         })
     except AlreadyExists:
-        return {"ok": True, "duplicate": True}
+        return {"ok": True, "duplicate": True, "heldForReview": False, "sensitiveType": None}
 
     trip_ref(trip_id).collection("members").document(uid).update({"photoCount": firestore.Increment(1)})
-    return {"ok": True}
+    if is_pre_held:
+        log(
+            trip_id,
+            "Curator",
+            f"Pre-held '{body.fileName or body.photoId}' ({pre_sensitive_type}) for human review",
+        )
+    return {"ok": True, "heldForReview": is_pre_held, "sensitiveType": pre_sensitive_type}
 
 
 @app.post("/trips/{trip_id}/process", status_code=202)
@@ -482,6 +581,74 @@ def export_trip(trip_id: str, uid: str = Depends(current_uid)):
     )
 
 
+@app.delete("/trips/{trip_id}/photos/{photo_id}")
+def delete_photo(trip_id: str, photo_id: str, uid: str = Depends(current_uid)):
+    trip_data = require_member(trip_id, uid)
+    ref = trip_ref(trip_id)
+    photo_ref = ref.collection("photos").document(photo_id)
+    photo_snap = photo_ref.get()
+    if not photo_snap.exists:
+        raise HTTPException(404, "Photo not found")
+
+    pdata = photo_snap.to_dict() or {}
+    uploader_uid = pdata.get("uploaderUid")
+    is_owner = trip_data.get("ownerUid") == uid
+    if uploader_uid != uid and not is_owner:
+        raise HTTPException(403, "Only the uploader or trip owner can remove this file")
+
+    _delete_storage_blobs(pdata)
+    photo_ref.delete()
+
+    if uploader_uid:
+        member_ref = ref.collection("members").document(uploader_uid)
+        member_snap = member_ref.get()
+        if member_snap.exists:
+            cur_count = int((member_snap.to_dict() or {}).get("photoCount") or 0)
+            member_ref.update({"photoCount": max(0, cur_count - 1)})
+
+    for ch_doc in ref.collection("chapters").stream():
+        cdata = ch_doc.to_dict() or {}
+        ch_ids = list(cdata.get("photoIds") or [])
+        if photo_id in ch_ids:
+            remaining = [pid for pid in ch_ids if pid != photo_id]
+            if remaining:
+                ch_doc.reference.update({"photoIds": remaining})
+            else:
+                ch_doc.reference.delete()
+
+    trip_patch: dict = {}
+    highlights = list(trip_data.get("highlightPhotoIds") or [])
+    if photo_id in highlights:
+        trip_patch["highlightPhotoIds"] = [pid for pid in highlights if pid != photo_id]
+    if trip_data.get("coverPhotoId") == photo_id:
+        next_cover_id, _ = _pick_visible_cover_photo(ref, exclude_id=photo_id)
+        trip_patch["coverPhotoId"] = next_cover_id
+    if trip_patch:
+        ref.update(trip_patch)
+
+    for other in ref.collection("photos").stream():
+        odata = other.to_dict() or {}
+        oflags = odata.get("flags") or {}
+        if oflags.get("duplicateOf") == photo_id:
+            if not oflags.get("sensitive"):
+                other.reference.update({
+                    "flags.duplicateOf": None,
+                    "flags.duplicateReason": None,
+                    "flags.hidden": False,
+                    "reviewStatus": "none",
+                })
+            else:
+                other.reference.update({
+                    "flags.duplicateOf": None,
+                    "flags.duplicateReason": None,
+                })
+
+    actor_snap = ref.collection("members").document(uid).get()
+    actor_name = (actor_snap.to_dict() or {}).get("name") or "Member"
+    log(trip_id, "Trip Concierge", f"{actor_name} removed file '{pdata.get('fileName') or photo_id}'")
+    return {"ok": True, "photoId": photo_id, "tripId": trip_id}
+
+
 @app.delete("/trips/{trip_id}")
 def delete_trip(trip_id: str, uid: str = Depends(current_uid)):
     trip_data = require_member(trip_id, uid)
@@ -489,7 +656,10 @@ def delete_trip(trip_id: str, uid: str = Depends(current_uid)):
         raise HTTPException(403, "Only the trip owner can delete this trip")
 
     ref = trip_ref(trip_id)
-    for sub in ("photos", "chapters", "members", "agentLog"):
+    for pdoc in ref.collection("photos").stream():
+        _delete_storage_blobs(pdoc.to_dict() or {})
+        pdoc.reference.delete()
+    for sub in ("chapters", "members", "agentLog"):
         for doc in ref.collection(sub).stream():
             doc.reference.delete()
     ref.delete()

@@ -1,5 +1,6 @@
 """Curator Agent: multimodal Gemini vision tagging, captions (EN/Roman UR/UR script), alt-text, and privacy holds."""
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Literal, Optional
 
@@ -12,6 +13,21 @@ from .photo_utils import compute_dhash, load_photo_thumbnail_bytes
 
 logger = logging.getLogger(__name__)
 MAX_PHOTOS_PER_TRIP = 200
+
+_ID_CARD_RE = re.compile(
+    r"\b(cnic|nicop|id\s*card|identity\s*card|national\s*id|driving\s*licen[cs]e|"
+    r"driver'?s\s*licen[cs]e|student\s*id|employee\s*id|aadhaar|pan\s*card|"
+    r"debit\s*card|credit\s*card|atm\s*card|smart\s*card|b-?form)\b",
+    re.IGNORECASE,
+)
+_PASSPORT_RE = re.compile(r"\b(passport|boarding\s*pass|visa\s*page)\b", re.IGNORECASE)
+_RECEIPT_RE = re.compile(
+    r"\b(receipt|invoice|hotel\s*bill|restaurant\s*bill|utility\s*bill|fuel\s*bill|"
+    r"electricity\s*bill|bill\s*slip|payment\s*slip|bank\s*slip|transaction\s*slip|"
+    r"cash\s*memo|tax\s*invoice|pos\s*slip|easypaisa|jazzcash|toll\s*slip)\b",
+    re.IGNORECASE,
+)
+_SCREENSHOT_RE = re.compile(r"\b(screenshot|screen\s*shot)\b", re.IGNORECASE)
 
 
 class SensitivePhotoFlag(BaseModel):
@@ -40,13 +56,50 @@ CURATOR_PROMPT = (
     "- people_count: integer count of visible people.\n"
     "- quality: 0.0 to 1.0 (sharpness, lighting, framing).\n"
     "- is_blurry: true if noticeably out of focus or motion-blurred.\n"
-    "- sensitive: set flag=true and type='id_card' (CNIC/ID), 'passport', 'receipt' (bill/ticket/bank slip), "
-    "or 'screenshot' (chat/phone UI screenshot); otherwise flag=false and type='none'.\n"
+    "- sensitive: PRIVACY GUARDRAIL — check carefully if this image is or prominently shows ANY "
+    "sensitive personal or financial document. Set flag=true and:\n"
+    "  * type='id_card' for any CNIC, Smart NIC, NICOP, B-Form, national ID, driving license, "
+    "student/employee ID card, debit/credit/ATM card, or government ID document.\n"
+    "  * type='passport' for any passport page, visa, or boarding pass.\n"
+    "  * type='receipt' for any paper or digital receipt, restaurant/hotel/fuel/toll bill, invoice, "
+    "cash memo, ATM/POS slip, bank/JazzCash/Easypaisa transfer slip, or ticket.\n"
+    "  * type='screenshot' for phone/chat/app UI screenshots.\n"
+    "  When in doubt about any receipt, bill, invoice, or ID card, ALWAYS set flag=true so a human reviewer can verify it. "
+    "Otherwise set flag=false and type='none'.\n"
     "- caption_en: warm, concise 1-sentence caption in English.\n"
     "- caption_ur: warm, natural Roman Urdu caption (e.g. 'Jheel par ghuroob dekhte dost').\n"
     "- caption_ur_script: same warm caption in Urdu script (e.g. 'جھیل پر غروب آفتاب دیکھتے دوست').\n"
     "- alt_text: clear accessibility description for a blind or low-vision friend using a screen reader."
 )
+
+
+def _resolve_sensitive_flag(curated: CuratedPhoto, existing_flags: dict) -> tuple[bool, Optional[str]]:
+    """Combine Gemini structured sensitive flag with keyword/pre-hold safeguards."""
+    if curated.sensitive.flag and curated.sensitive.type != "none":
+        return True, curated.sensitive.type
+
+    haystack = " ".join([
+        " ".join(curated.tags),
+        curated.scene,
+        curated.caption_en,
+        curated.alt_text,
+    ])
+    if _ID_CARD_RE.search(haystack):
+        return True, "id_card"
+    if _PASSPORT_RE.search(haystack):
+        return True, "passport"
+    if _RECEIPT_RE.search(haystack):
+        return True, "receipt"
+    if _SCREENSHOT_RE.search(haystack):
+        return True, "screenshot"
+
+    if curated.sensitive.flag:
+        return True, "receipt" if "bill" in haystack.lower() else "id_card"
+
+    if existing_flags.get("sensitive") and existing_flags.get("sensitiveType"):
+        return True, str(existing_flags["sensitiveType"])
+
+    return False, None
 
 
 def curate_image_bytes(image_bytes: bytes, client=None, model: Optional[str] = None) -> CuratedPhoto:
@@ -81,7 +134,7 @@ def _curate_single_doc(trip_id: str, doc_id: str, data: dict, client, model: str
     existing_flags = dict(data.get("flags") or {})
     review_status = data.get("reviewStatus", "none")
 
-    is_sensitive = curated.sensitive.flag and curated.sensitive.type != "none"
+    is_sensitive, sensitive_type = _resolve_sensitive_flag(curated, existing_flags)
     if review_status in {"approved", "restored"}:
         # Respect prior owner review decision
         flags_update = existing_flags
@@ -90,7 +143,7 @@ def _curate_single_doc(trip_id: str, doc_id: str, data: dict, client, model: str
         flags_update = {
             **existing_flags,
             "sensitive": True,
-            "sensitiveType": curated.sensitive.type,
+            "sensitiveType": sensitive_type,
             "hidden": True,
         }
         next_review_status = "pending"
@@ -120,7 +173,7 @@ def _curate_single_doc(trip_id: str, doc_id: str, data: dict, client, model: str
         "photoId": doc_id,
         "skipped": False,
         "sensitive": is_sensitive,
-        "sensitiveType": curated.sensitive.type if is_sensitive else None,
+        "sensitiveType": sensitive_type if is_sensitive else None,
     }
 
 

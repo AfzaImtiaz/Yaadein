@@ -144,8 +144,72 @@ cd api
 ```powershell
 cd web
 npm install
+<<<<<<< HEAD
 npm run lint
 npm run build
+=======
+```
+# 📸 Yaadein
+
+**A shared trip memory album.** Collect photos and moments from your trip in one place and relive them together.
+
+🔗 **Live demo:** https://yaadein-gdg-ad475.web.app
+
+<img width="1262" height="532" alt="home" src="https://github.com/user-attachments/assets/19f4cb7b-0dbf-4158-a009-6740408a1fe0" />
+
+
+## ✨ Features
+
+- Create an album for each trip
+- Add photos and memories
+- Share the album with friends and family
+- Works on mobile and desktop
+
+## 🚀 How to Use
+
+1. **Open the app:** go to https://yaadein-gdg-ad475.web.app
+
+   <img width="1262" height="532" alt="home" src="https://github.com/user-attachments/assets/02b42634-c5ce-41ac-a32d-719f7a157b40" />
+
+
+2. **Create a trip:** give your trip a name.
+
+   <img width="1257" height="551" alt="crete trip" src="https://github.com/user-attachments/assets/0868ef20-5951-4205-a9ce-b21806ed3e28" />
+
+3. **Add memories:** upload photos and write captions.
+
+   <img width="1279" height="537" alt="capture caption" src="https://github.com/user-attachments/assets/f2e3ec53-3fdc-41f7-af31-6c3fd9a1868d" />
+
+
+
+4. **Relive the trip:** open the album and scroll through your memories.
+
+<img width="1230" height="555" alt="profile" src="https://github.com/user-attachments/assets/9dc72a5f-3693-48ab-8876-a9fdeb6d36f7" />
+
+## 🛠️ Tech Stack
+
+- HTML, CSS, JavaScript
+- Firebase (database, storage, hosting)
+
+## 💻 Run Locally
+
+```bash
+git clone https://github.com/AfzaImtiaz/Yaadein.git
+cd Yaadein
+npm install
+npm start
+```
+
+## ☁️ Deploy
+
+```bash
+npm install -g firebase-tools
+firebase login
+firebase deploy
+```
+
+
+>>>>>>> afza/main
 npm run dev
 ```
 
